@@ -1,0 +1,40 @@
+name: target_admin
+description: لوحة تحكم Target — تطبيق أندرويد شبه الموقع.
+publish_to: none
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.8.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  material_ui: ^1.11.0
+  firebase_core: ^4.0.0
+  firebase_auth: ^6.0.0
+  cloud_firestore: ^6.0.0
+  google_fonts: ^6.2.1
+  url_launcher: ^6.3.1
+  animations: ^2.0.11
+  http: ^1.2.2
+  package_info_plus: ^8.0.0
+  ota_update: ^7.0.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_launcher_icons: ^0.14.3
+
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: assets/icon/icon.png
+  adaptive_icon_background: "#8E0B20"
+  adaptive_icon_foreground: assets/icon/icon.png
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/logos/
+    - assets/covers/
+    - assets/icon/

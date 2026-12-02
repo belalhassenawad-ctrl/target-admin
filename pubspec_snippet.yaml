@@ -1,0 +1,18 @@
+# ضيف الجزء ده في pubspec.yaml (انتبه للمسافات — نفس مستوى dependencies:)
+
+flutter:
+  uses-material-design: true
+  assets:
+    - assets/logos/
+    - assets/icon/icon.png
+
+# وتحت dev_dependencies ضيف (أو شغّل: flutter pub add --dev flutter_launcher_icons)
+#   flutter_launcher_icons: any
+
+# وفي آخر الملف خالص (مستوى أول، مش جوه flutter:):
+flutter_launcher_icons:
+  android: true
+  ios: false
+  image_path: "assets/icon/icon.png"
+  adaptive_icon_background: "#C8102E"
+  adaptive_icon_foreground: "assets/icon/icon_fg.png"
