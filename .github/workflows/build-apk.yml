@@ -49,6 +49,19 @@ jobs:
       - name: Launcher icons
         run: dart run flutter_launcher_icons
 
+      - name: Disable Android lint (crashes inside firebase_core)
+        run: |
+          mkdir -p ~/.gradle/init.d
+          cat > ~/.gradle/init.d/disable-lint.gradle <<'GRADLE'
+          allprojects {
+            tasks.configureEach { t ->
+              if (t.name.startsWith("lintVital") || t.name.startsWith("lintAnalyze") || t.name.startsWith("lintReport")) {
+                t.enabled = false
+              }
+            }
+          }
+          GRADLE
+
       - name: Build release APK
         run: |
           flutter build apk --release \
