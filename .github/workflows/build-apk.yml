@@ -73,23 +73,13 @@ jobs:
           GRADLE
           # مرآة Google لـ Maven Central: لو سيرفر Maven رجّع 429 (Too Many Requests) Gradle يلاقي الملفات هنا
           cat > ~/.gradle/init.d/maven-mirror.gradle <<'GRADLE'
-          def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+          // مرآة لمستودع الـ plugins فقط (مفيش repositories على مستوى المشروع عشان مايتعارضش مع FAIL_ON_PROJECT_REPOS)
           beforeSettings { settings ->
             settings.pluginManagement {
               repositories {
-                maven { url mirror }
+                maven { url "https://maven-central.storage-download.googleapis.com/maven2/" }
                 gradlePluginPortal()
               }
-            }
-          }
-          allprojects {
-            buildscript {
-              repositories {
-                maven { url mirror }
-              }
-            }
-            repositories {
-              maven { url mirror }
             }
           }
           GRADLE
@@ -97,12 +87,20 @@ jobs:
       - name: Build release APK
         run: |
           for i in 1 2 3 4; do
+            set +e
             flutter build apk --release \
               --build-name=1.0.${{ github.run_number }} \
               --build-number=${{ github.run_number }} \
-              --dart-define=REPO=${{ github.repository }} && exit 0
-            WAIT=$((i * 90))
-            echo "::warning::المحاولة $i فشلت — هنعيد بعد $WAIT ثانية (غالبًا ضغط/429 على سيرفر Maven)"
+              --dart-define=REPO=${{ github.repository }} 2>&1 | tee build.log
+            RC=${PIPESTATUS[0]}
+            set -e
+            [ "$RC" = "0" ] && exit 0
+            if ! grep -qE "429|Too Many Requests|Could not GET|Could not HEAD|timed out|Connection reset|Received status code 5" build.log; then
+              echo "::error::الفشل مش بسبب الشبكة — مفيش إعادة محاولة. راجع الخطأ فوق."
+              exit 1
+            fi
+            WAIT=$((i * 60))
+            echo "::warning::المحاولة $i فشلت بسبب الشبكة/Maven — هنعيد بعد $WAIT ثانية"
             sleep $WAIT
           done
           exit 1
