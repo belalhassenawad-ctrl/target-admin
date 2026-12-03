@@ -26,6 +26,10 @@ class Item {
   final String id, branch;
   final bool custom;
   String name, cat, emoji, image;
+  // حقول إضافية (نفس مفاتيح الموقع): الاسم الإنجليزي والمكونات وصور الأحجام والشارات
+  String nameEn, ingAr, ingEn, img0;
+  Map<String, String> zim;
+  bool isNew, prio, noSuggest;
   List<String> sizes;
   List<num?> sizePrices;
   num price, discount;
@@ -46,6 +50,14 @@ class Item {
     required this.discount,
     required this.hidden,
     required this.step,
+    this.nameEn = '',
+    this.ingAr = '',
+    this.ingEn = '',
+    this.img0 = '',
+    this.zim = const {},
+    this.isNew = false,
+    this.prio = false,
+    this.noSuggest = false,
   });
 
   num rawPrice(int i) => sizePrices[i] ?? (price + i * step);
@@ -97,13 +109,14 @@ class Staff {
   final String status;
   final num? seen;
   final bool online;
-  final String phone;
+  final String phone, jt;
   Staff(this.email, this.name, this.role, this.branches, this.perms,
       {this.active = true,
       this.status = 'active',
       this.seen,
       this.online = false,
-      this.phone = ''});
+      this.phone = '',
+      this.jt = ''});
 
   factory Staff.fromDoc(Map<String, dynamic> d, String em) => Staff(
         em,
@@ -115,7 +128,8 @@ class Staff {
         status: (d['status'] as String?) ?? 'active',
         seen: (d['pLs'] ?? d['pT'] ?? d['lastLogin']) as num?,
         online: d['pOn'] == true,
-        phone: (d['phone'] as String?) ?? '',
+        phone: '${d['phone'] ?? ''}',
+        jt: (d['jt'] as String?) ?? '',
       );
 
   bool get isOwner => role == 'owner';
@@ -163,6 +177,20 @@ List<Cat> catsOf(String b) => ((_base['K'][b] as List?) ?? [])
     .map((c) => Cat(
         c[0] as String, c[1] as String, (c.length > 2 ? c[2] : '') as String))
     .toList();
+
+/// مفاتيح الحقول الإضافية في cfg/menu (نفس مفاتيح الموقع).
+const String kKeyNameEn = 'ne', kKeyIngAr = 'g', kKeyIngEn = 'ge';
+
+String _s(dynamic v) => v is String ? v : '';
+
+Map<String, String> _zimOf(Map<String, dynamic> m) {
+  final z = m['zim'];
+  if (z is! Map) return {};
+  return {
+    for (final e in z.entries)
+      if (e.value is String && (e.value as String).isNotEmpty) '${e.key}': e.value as String
+  };
+}
 
 String imageOf(Map<String, dynamic> m) {
   final i = m['i'];
@@ -213,6 +241,14 @@ List<Item> buildItems(Branch br, Map<String, dynamic> cfg) {
       cat: (ov['c'] as String?) ?? a[1],
       emoji: (ov['e'] as String?) ?? (a.length > 4 ? a[4] : ''),
       image: imageOf(ov),
+      nameEn: _s(ov[kKeyNameEn]),
+      ingAr: _s(ov[kKeyIngAr]),
+      ingEn: _s(ov[kKeyIngEn]),
+      img0: _s(ov['i']),
+      zim: _zimOf(ov),
+      isNew: ov['w'] != null ? ov['w'] == true : a[0].startsWith('★'),
+      prio: ov['r'] == true,
+      noSuggest: ov['nx'] == true,
       sizes: z.$1,
       sizePrices: z.$2,
       price: ov['p'] != null
@@ -234,6 +270,14 @@ List<Item> buildItems(Branch br, Map<String, dynamic> cfg) {
       cat: '${m['c'] ?? ''}',
       emoji: '${m['e'] ?? ''}',
       image: imageOf(m),
+      nameEn: _s(m[kKeyNameEn]),
+      ingAr: _s(m[kKeyIngAr]),
+      ingEn: _s(m[kKeyIngEn]),
+      img0: _s(m['i']),
+      zim: _zimOf(m),
+      isNew: m['w'] == true,
+      prio: m['r'] == true,
+      noSuggest: m['nx'] == true,
       sizes: z.$1,
       sizePrices: z.$2,
       price: num.tryParse('${m['p'] ?? 0}') ?? 0,

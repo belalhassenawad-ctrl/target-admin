@@ -1,3 +1,4 @@
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
@@ -362,8 +363,7 @@ class _HomeAdminPageState extends State<HomeAdminPage> {
                     onTap: () => openUrl(video),
                     child: Stack(alignment: Alignment.center, fit: StackFit.expand, children: [
                       if (poster.isNotEmpty)
-                        Image.network(poster, fit: BoxFit.cover,
-                            errorBuilder: (_, _, _) => const SizedBox())
+                        netImg(poster, fit: BoxFit.cover, cacheW: 900)
                       else
                         Container(color: const Color(0xFF2B1015)),
                       Container(color: Colors.black26),
@@ -476,7 +476,7 @@ class _HomeAdminPageState extends State<HomeAdminPage> {
                   ? const LinearGradient(colors: [Color(0xFF8A0B1F), Color(0xFFD9A441)])
                   : null,
               image: poster.isNotEmpty
-                  ? DecorationImage(image: NetworkImage(poster), fit: BoxFit.cover)
+                  ? DecorationImage(image: CachedNetworkImageProvider(poster, cacheManager: kImgCache), fit: BoxFit.cover)
                   : null,
             ),
             child: Container(

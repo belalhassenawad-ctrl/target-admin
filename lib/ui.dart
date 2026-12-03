@@ -1,12 +1,72 @@
 import 'dart:convert';
+import 'dart:typed_data';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'data.dart';
 import 'theme.dart';
 
 void tap() => HapticFeedback.selectionClick();
+
+/// كاش صور على الجهاز (بيفضل 4 شهور) — الصورة بتتحمّل مرة واحدة بس من النت وبعدها من التطبيق نفسه.
+final CacheManager kImgCache = CacheManager(Config('target_admin_img',
+    stalePeriod: const Duration(days: 120), maxNrOfCacheObjects: 2000));
+
+final Map<String, Uint8List> _memImg = {};
+
+/// فك صورة base64 مرة واحدة وتخزينها في الذاكرة (بدل فكها مع كل إعادة رسم).
+Uint8List? _decodeData(String src) {
+  final k = '${src.length}:${src.hashCode}';
+  final hit = _memImg[k];
+  if (hit != null) return hit;
+  try {
+    final b = base64Decode(src.split(',').last);
+    if (_memImg.length > 150) _memImg.remove(_memImg.keys.first);
+    return _memImg[k] = b;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// صورة من النت بكاش دائم على الجهاز.
+Widget netImg(String url,
+        {double? width,
+        double? height,
+        BoxFit fit = BoxFit.cover,
+        int? cacheW,
+        Widget? fallback}) =>
+    CachedNetworkImage(
+      imageUrl: url,
+      cacheManager: kImgCache,
+      width: width,
+      height: height,
+      fit: fit,
+      memCacheWidth: cacheW,
+      fadeInDuration: const Duration(milliseconds: 120),
+      fadeOutDuration: Duration.zero,
+      placeholder: (_, _) => fallback ?? const SizedBox(),
+      errorWidget: (_, _, _) => fallback ?? const SizedBox(),
+    );
+
+/// أي صورة: رابط http (بكاش) أو data: base64 (بتتفك مرة واحدة).
+Widget anyImage(String src,
+    {double? width,
+    double? height,
+    BoxFit fit = BoxFit.cover,
+    int? cacheW,
+    Widget? fallback}) {
+  if (src.startsWith('data:')) {
+    final b = _decodeData(src);
+    if (b == null) return fallback ?? const SizedBox();
+    return Image.memory(b,
+        width: width, height: height, fit: fit, gaplessPlayback: true);
+  }
+  return netImg(src,
+      width: width, height: height, fit: fit, cacheW: cacheW, fallback: fallback);
+}
 
 void toast(BuildContext c, String m) {
   final s = ScaffoldMessenger.of(c);
@@ -398,8 +458,7 @@ Widget _logoImg(String id) {
       fit: BoxFit.contain,
       errorBuilder: (_, _, _) => const Icon(Icons.storefront, color: kMute));
   if (lg is String && lg.startsWith('http')) {
-    return Image.network(lg,
-        fit: BoxFit.contain, errorBuilder: (_, _, _) => asset);
+    return netImg(lg, fit: BoxFit.contain, cacheW: 160, fallback: asset);
   }
   return asset;
 }
@@ -416,23 +475,12 @@ Widget itemThumb(Item it, {double size = 52}) {
             style: TextStyle(fontSize: size * .5))),
   );
   if (it.image.isEmpty) return fallback;
-  Widget img;
-  if (it.image.startsWith('data:')) {
-    try {
-      img = Image.memory(base64Decode(it.image.split(',').last),
-          width: size, height: size, fit: BoxFit.cover);
-    } catch (_) {
-      return fallback;
-    }
-  } else {
-    img = Image.network(it.image,
-        width: size,
-        height: size,
-        fit: BoxFit.cover,
-        cacheWidth: (size * 3).round(),
-        loadingBuilder: (_, child, p) => p == null ? child : fallback,
-        errorBuilder: (_, _, _) => fallback);
-  }
+  final img = anyImage(it.image,
+      width: size,
+      height: size,
+      fit: BoxFit.cover,
+      cacheW: (size * 3).round(),
+      fallback: fallback);
   return ClipRRect(borderRadius: BorderRadius.circular(size * .22), child: img);
 }
 

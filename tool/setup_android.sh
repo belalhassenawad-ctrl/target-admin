@@ -59,7 +59,7 @@ for name in ("android/app/build.gradle.kts", "android/app/build.gradle"):
             s = re.sub(r'signingConfig\s+signingConfigs\.debug',
                        'signingConfig System.getenv("KEYSTORE_PATH") ? signingConfigs.release : signingConfigs.debug', s)
 
-    # core library desugaring (مطلوب لحزمة ota_update)
+    # core library desugaring (مطلوب لحزمة flutter_local_notifications)
     if "isCoreLibraryDesugaringEnabled" not in s and "coreLibraryDesugaringEnabled" not in s:
         kts = name.endswith(".kts")
         flag = "isCoreLibraryDesugaringEnabled = true" if kts else "coreLibraryDesugaringEnabled true"
@@ -79,6 +79,9 @@ s = m.read_text(encoding="utf-8")
 if "android.permission.INTERNET" not in s:
     s = re.sub(r'(<manifest[^>]*>)', r'\1\n    <uses-permission android:name="android.permission.INTERNET"/>', s, count=1)
 for perm in ("ACCESS_FINE_LOCATION", "ACCESS_COARSE_LOCATION"):
+    if perm not in s:
+        s = re.sub(r'(<manifest[^>]*>)', r'\1\n    <uses-permission android:name="android.permission.' + perm + '"/>', s, count=1)
+for perm in ("POST_NOTIFICATIONS", "FOREGROUND_SERVICE"):
     if perm not in s:
         s = re.sub(r'(<manifest[^>]*>)', r'\1\n    <uses-permission android:name="android.permission.' + perm + '"/>', s, count=1)
 if "REQUEST_INSTALL_PACKAGES" not in s:

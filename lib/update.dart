@@ -1,11 +1,15 @@
 import 'dart:async';
 import 'dart:convert';
+import 'dart:io';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart';
 import 'package:http/http.dart' as http;
 import 'package:material_ui/material_ui.dart';
-import 'package:ota_update/ota_update.dart';
+import 'package:open_filex/open_filex.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:path_provider/path_provider.dart';
 
 import 'theme.dart';
 import 'ui.dart';
@@ -39,6 +43,213 @@ Future<UpdateInfo?> checkForUpdate() async {
         (j['notes'] as String?)?.trim() ?? '', (j['sha256'] as String?) ?? '');
   } catch (_) {
     return null;
+  }
+}
+
+
+enum UpState { idle, downloading, ready, error }
+
+/// بيحمّل التحديث لوحده في الخلفية (بيكمّل من حيث وقف لو النت قطع)، بيعرض التقدّم في الإشعارات،
+/// وبيحتفظ بالملف على الجهاز — فلما تضغط «ثبّت» بيتثبّت على طول من غير ما يحمّل من الأول.
+class UpdateManager extends ChangeNotifier {
+  UpdateManager._();
+  static final UpdateManager I = UpdateManager._();
+
+  UpdateInfo? info;
+  UpState state = UpState.idle;
+  double progress = 0;
+  String error = '';
+  File? _apk;
+  bool _busy = false, _notifInit = false;
+  int _lastNotifPct = -10;
+  final FlutterLocalNotificationsPlugin _np = FlutterLocalNotificationsPlugin();
+
+  Future<void> _initNotif() async {
+    if (_notifInit) return;
+    _notifInit = true;
+    try {
+      await _np.initialize(
+        const InitializationSettings(
+            android: AndroidInitializationSettings('@mipmap/ic_launcher')),
+        onDidReceiveNotificationResponse: (r) {
+          if (r.payload == 'install') install();
+        },
+      );
+      await _np
+          .resolvePlatformSpecificImplementation<
+              AndroidFlutterLocalNotificationsPlugin>()
+          ?.requestNotificationsPermission();
+    } catch (_) {}
+  }
+
+  Future<void> _notifProgress(int pct) async {
+    if ((pct - _lastNotifPct).abs() < 3 && pct != 100) return;
+    _lastNotifPct = pct;
+    try {
+      await _np.show(
+        7001,
+        'بنحمّل تحديث لوحة التحكم',
+        'الإصدار ${info?.name ?? ''} — $pct%',
+        NotificationDetails(
+            android: AndroidNotificationDetails('upd_progress', 'تحميل التحديث',
+                channelDescription: 'تقدّم تحميل تحديث التطبيق',
+                importance: Importance.low,
+                priority: Priority.low,
+                showProgress: true,
+                maxProgress: 100,
+                progress: pct,
+                onlyAlertOnce: true,
+                ongoing: true,
+                autoCancel: false)),
+      );
+    } catch (_) {}
+  }
+
+  Future<void> _notifReady() async {
+    try {
+      await _np.cancel(7001);
+      await _np.show(
+        7002,
+        'التحديث جاهز ✓',
+        'اضغط لتثبيت الإصدار ${info?.name ?? ''}',
+        const NotificationDetails(
+            android: AndroidNotificationDetails('upd_ready', 'التحديث جاهز',
+                channelDescription: 'إشعار جاهزية التحديث',
+                importance: Importance.high,
+                priority: Priority.high)),
+        payload: 'install',
+      );
+    } catch (_) {}
+  }
+
+  Future<File> _target(UpdateInfo u) async {
+    final d = await getTemporaryDirectory();
+    return File('${d.path}/target-admin-${u.build}.apk');
+  }
+
+  Future<bool> _verify(File f, String sha) async {
+    if (!await f.exists()) return false;
+    if (sha.isEmpty) return await f.length() > 1000000;
+    final d = await sha256.bind(f.openRead()).first;
+    return d.toString().toLowerCase() == sha.toLowerCase();
+  }
+
+  Future<void> _cleanOld(UpdateInfo u, File keep) async {
+    try {
+      final dir = keep.parent;
+      await for (final e in dir.list()) {
+        final n = e.path.split('/').last;
+        if (n.startsWith('target-admin-') &&
+            !n.startsWith('target-admin-${u.build}.apk')) {
+          try {
+            await e.delete();
+          } catch (_) {}
+        }
+      }
+    } catch (_) {}
+  }
+
+  /// بدء (أو استكمال) تحميل التحديث. آمنة تتنادى أكتر من مرة.
+  Future<void> begin(UpdateInfo u, {bool force = false}) async {
+    if (_busy) return;
+    if (!force && info?.build == u.build && state == UpState.ready) return;
+    _busy = true;
+    info = u;
+    error = '';
+    state = UpState.downloading;
+    notifyListeners();
+    await _initNotif();
+    try {
+      final apk = await _target(u);
+      _apk = apk;
+      await _cleanOld(u, apk);
+      if (await _verify(apk, u.sha)) {
+        _finish();
+        return;
+      }
+      if (await apk.exists()) await apk.delete();
+      final part = File('${apk.path}.part');
+      final client = http.Client();
+      try {
+        for (var attempt = 0; attempt < 2; attempt++) {
+          var have = await part.exists() ? await part.length() : 0;
+          final req = http.Request('GET', Uri.parse(u.apk));
+          if (have > 0) req.headers['Range'] = 'bytes=$have-';
+          final res = await client.send(req).timeout(const Duration(seconds: 30));
+          if (res.statusCode == 416) {
+            if (await part.exists()) await part.delete();
+            continue;
+          }
+          if (res.statusCode != 200 && res.statusCode != 206) {
+            throw Exception('HTTP ${res.statusCode}');
+          }
+          final resumed = res.statusCode == 206;
+          if (!resumed) have = 0;
+          final total = have + (res.contentLength ?? 0);
+          final sink = part.openWrite(mode: resumed ? FileMode.append : FileMode.write);
+          var got = have;
+          var tick = DateTime.now();
+          try {
+            await for (final chunk in res.stream.timeout(const Duration(seconds: 40))) {
+              sink.add(chunk);
+              got += chunk.length;
+              if (total > 0 && DateTime.now().difference(tick).inMilliseconds > 250) {
+                tick = DateTime.now();
+                progress = (got / total).clamp(0.0, 1.0);
+                notifyListeners();
+                unawaited(_notifProgress((progress * 100).round()));
+              }
+            }
+          } finally {
+            await sink.close();
+          }
+          break;
+        }
+      } finally {
+        client.close();
+      }
+      if (!await part.exists()) throw Exception('no file');
+      await part.rename(apk.path);
+      if (!await _verify(apk, u.sha)) {
+        await apk.delete();
+        throw Exception('checksum');
+      }
+      _finish();
+    } catch (e) {
+      _busy = false;
+      state = UpState.error;
+      error = e.toString().contains('checksum')
+          ? 'الملف اتحمّل ناقص — اضغط «حاول تاني».'
+          : 'انقطع التحميل — اضغط «حاول تاني» وهيكمّل من حيث وقف.';
+      try {
+        await _np.cancel(7001);
+      } catch (_) {}
+      notifyListeners();
+    }
+  }
+
+  void _finish() {
+    _busy = false;
+    progress = 1;
+    state = UpState.ready;
+    notifyListeners();
+    unawaited(_notifReady());
+  }
+
+  /// فتح مثبّت أندرويد على الملف المحمّل (من غير تحميل تاني).
+  Future<String?> install() async {
+    final f = _apk;
+    if (f == null || state != UpState.ready || !await f.exists()) {
+      return 'الملف مش جاهز — جرّب تاني.';
+    }
+    try {
+      final r = await OpenFilex.open(f.path,
+          type: 'application/vnd.android.package-archive');
+      if (r.type == ResultType.done) return null;
+      return 'فعّل «السماح بالتثبيت من هذا المصدر» للتطبيق من الإعدادات، وبعدين اضغط ثبّت تاني.';
+    } catch (_) {
+      return 'تعذر فتح المثبّت.';
+    }
   }
 }
 
@@ -79,7 +290,10 @@ class _UpdateGateState extends State<UpdateGate> with WidgetsBindingObserver {
     if (_last != null && now.difference(_last!) < const Duration(minutes: 5)) return;
     _last = now;
     final u = await checkForUpdate();
-    if (u == null || !mounted || u.build <= _dismissed) return;
+    if (u == null) return;
+    // تحميل تلقائي في الخلفية بمجرد وجود تحديث (بيكمّل من حيث وقف ويظهر في الإشعارات)
+    unawaited(UpdateManager.I.begin(u));
+    if (!mounted || u.build <= _dismissed) return;
     _showing = true;
     await showUpdateSheet(context, u);
     _dismissed = u.build; // لو قفلها "لاحقًا" مش هنزعجه تاني لحد ما يفتح التطبيق من جديد
@@ -118,6 +332,7 @@ Future<void> checkUpdateManually(BuildContext context) async {
         ? 'التحديث التلقائي متاح بس في النسخة المبنية من GitHub'
         : 'أنت على آخر إصدار ✓');
   } else {
+    unawaited(UpdateManager.I.begin(u));
     await showUpdateSheet(context, u);
   }
 }
@@ -159,8 +374,6 @@ class VersionRow extends StatelessWidget {
   }
 }
 
-enum _Phase { idle, downloading, installing, error }
-
 class _UpdateSheet extends StatefulWidget {
   final UpdateInfo u;
   const _UpdateSheet({required this.u});
@@ -173,177 +386,161 @@ class _UpdateSheetState extends State<_UpdateSheet>
   late final AnimationController _pulse = AnimationController(
       vsync: this, duration: const Duration(milliseconds: 1600))
     ..repeat(reverse: true);
-  StreamSubscription<OtaEvent>? _sub;
-  _Phase _phase = _Phase.idle;
-  double _p = 0;
-  String _err = '';
+  String _msg = '';
+
+  @override
+  void initState() {
+    super.initState();
+    UpdateManager.I.begin(widget.u); // لو لسه ما بدأش
+  }
 
   @override
   void dispose() {
-    _sub?.cancel();
     _pulse.dispose();
     super.dispose();
   }
 
-  void _start() {
+  Future<void> _install() async {
     HapticFeedback.mediumImpact();
-    setState(() {
-      _phase = _Phase.downloading;
-      _p = 0;
-      _err = '';
-    });
-    try {
-      _sub?.cancel();
-      _sub = OtaUpdate()
-          .execute(
-            widget.u.apk,
-            destinationFilename: 'target-admin-${widget.u.build}.apk',
-            sha256checksum: widget.u.sha.isEmpty ? null : widget.u.sha,
-          )
-          .listen((e) {
-        if (!mounted) return;
-        switch (e.status) {
-          case OtaStatus.DOWNLOADING:
-            setState(() => _p = ((double.tryParse(e.value ?? '0') ?? 0) / 100)
-                .clamp(0.0, 1.0));
-            break;
-          case OtaStatus.INSTALLING:
-            setState(() => _phase = _Phase.installing);
-            break;
-          case OtaStatus.INSTALLATION_DONE:
-            Navigator.of(context).maybePop();
-            break;
-          case OtaStatus.PERMISSION_NOT_GRANTED_ERROR:
-            _fail('فعّل «السماح بالتثبيت من هذا المصدر» للتطبيق من الإعدادات، وبعدين اضغط تحديث تاني.');
-            break;
-          case OtaStatus.CHECKSUM_ERROR:
-            _fail('الملف اتحمّل ناقص — جرّب تاني.');
-            break;
-          case OtaStatus.CANCELED:
-            _fail('اتلغى التثبيت.');
-            break;
-          default:
-            _fail('تعذر التحديث — راجع الإنترنت وجرّب تاني.');
-        }
-      }, onError: (_) => _fail('تعذر التحديث — راجع الإنترنت وجرّب تاني.'));
-    } catch (_) {
-      _fail('تعذر بدء التحديث.');
-    }
-  }
-
-  void _fail(String m) {
-    HapticFeedback.heavyImpact();
-    setState(() {
-      _phase = _Phase.error;
-      _err = m;
-    });
+    final m = await UpdateManager.I.install();
+    if (mounted) setState(() => _msg = m ?? '');
   }
 
   @override
   Widget build(BuildContext context) {
-    final busy = _phase == _Phase.downloading || _phase == _Phase.installing;
-    return PopScope(
-      canPop: !busy,
-      child: SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(22, 14, 22, 18),
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Container(
-                width: 42,
-                height: 4,
+    return SafeArea(
+      child: Padding(
+        padding: const EdgeInsets.fromLTRB(22, 14, 22, 18),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          Container(
+              width: 42,
+              height: 4,
+              decoration: BoxDecoration(
+                  color: kLine, borderRadius: BorderRadius.circular(9))),
+          const SizedBox(height: 22),
+          Reveal(
+            child: AnimatedBuilder(
+              animation: _pulse,
+              builder: (_, c) => Transform.scale(
+                  scale: 1 + .06 * Curves.easeInOut.transform(_pulse.value),
+                  child: c),
+              child: Container(
+                width: 78,
+                height: 78,
                 decoration: BoxDecoration(
-                    color: kLine, borderRadius: BorderRadius.circular(9))),
-            const SizedBox(height: 22),
+                  gradient: kRedGrad,
+                  borderRadius: BorderRadius.circular(26),
+                  boxShadow: [
+                    BoxShadow(
+                        color: kRed.withValues(alpha: .4),
+                        blurRadius: 26,
+                        offset: const Offset(0, 10))
+                  ],
+                ),
+                child: const Icon(Icons.rocket_launch_rounded,
+                    color: Colors.white, size: 36),
+              ),
+            ),
+          ),
+          const SizedBox(height: 18),
+          Reveal(
+              index: 1,
+              child: Text('تحديث جديد متاح', style: T(22, w: FontWeight.w800))),
+          const SizedBox(height: 8),
+          Reveal(
+            index: 2,
+            child: Pill('الإصدار ${widget.u.name}', fg: kRed, bg: kBadBg),
+          ),
+          if (widget.u.notes.isNotEmpty) ...[
+            const SizedBox(height: 14),
             Reveal(
-              child: AnimatedBuilder(
-                animation: _pulse,
-                builder: (_, c) => Transform.scale(
-                    scale: 1 + .06 * Curves.easeInOut.transform(_pulse.value),
-                    child: c),
-                child: Container(
-                  width: 78,
-                  height: 78,
-                  decoration: BoxDecoration(
-                    gradient: kRedGrad,
-                    borderRadius: BorderRadius.circular(26),
-                    boxShadow: [
-                      BoxShadow(
-                          color: kRed.withValues(alpha: .4),
-                          blurRadius: 26,
-                          offset: const Offset(0, 10))
-                    ],
-                  ),
-                  child: const Icon(Icons.rocket_launch_rounded,
-                      color: Colors.white, size: 36),
+              index: 3,
+              child: Container(
+                width: double.infinity,
+                constraints: const BoxConstraints(maxHeight: 140),
+                padding: const EdgeInsets.all(14),
+                decoration: BoxDecoration(
+                    color: const Color(0xFFF6F3F0),
+                    borderRadius: BorderRadius.circular(16)),
+                child: SingleChildScrollView(
+                  child: Text(widget.u.notes,
+                      style: T(13.5, c: kMute, h: 1.7, w: FontWeight.w500)),
                 ),
               ),
             ),
-            const SizedBox(height: 18),
-            Reveal(
-                index: 1,
-                child: Text('تحديث جديد متاح',
-                    style: T(22, w: FontWeight.w800))),
-            const SizedBox(height: 8),
-            Reveal(
-              index: 2,
-              child: Pill('الإصدار ${widget.u.name}', fg: kRed, bg: kBadBg),
-            ),
-            if (widget.u.notes.isNotEmpty) ...[
-              const SizedBox(height: 14),
-              Reveal(
-                index: 3,
-                child: Container(
-                  width: double.infinity,
-                  constraints: const BoxConstraints(maxHeight: 140),
-                  padding: const EdgeInsets.all(14),
-                  decoration: BoxDecoration(
-                      color: const Color(0xFFF6F3F0),
-                      borderRadius: BorderRadius.circular(16)),
-                  child: SingleChildScrollView(
-                    child: Text(widget.u.notes,
-                        style: T(13.5, c: kMute, h: 1.7, w: FontWeight.w500)),
-                  ),
-                ),
-              ),
-            ],
-            const SizedBox(height: 20),
-            AnimatedSize(
+          ],
+          const SizedBox(height: 20),
+          ListenableBuilder(
+            listenable: UpdateManager.I,
+            builder: (context, _) => AnimatedSize(
               duration: const Duration(milliseconds: 320),
               curve: Curves.easeOutCubic,
               alignment: Alignment.topCenter,
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 300),
-                switchInCurve: Curves.easeOutCubic,
-                transitionBuilder: (c, a) => FadeTransition(
-                    opacity: a,
-                    child: ScaleTransition(
-                        scale: Tween<double>(begin: .96, end: 1).animate(a),
-                        child: c)),
-                child: _body(),
-              ),
+              child: _body(UpdateManager.I),
             ),
-          ]),
-        ),
+          ),
+        ]),
       ),
     );
   }
 
-  Widget _body() {
-    switch (_phase) {
-      case _Phase.downloading:
-      case _Phase.installing:
-        final inst = _phase == _Phase.installing;
+  Widget _later(String t) => Center(
+      child: GhostButton(t, onTap: () => Navigator.of(context).maybePop()));
+
+  Widget _body(UpdateManager m) {
+    switch (m.state) {
+      case UpState.ready:
         return Column(
-            key: ValueKey(_phase),
+            key: const ValueKey('ready'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Text('التحديث اتحمّل وجاهز ✓ — اضغط ثبّت وهيفتح لوحده بعد التثبيت.',
+                  textAlign: TextAlign.center,
+                  style: T(13, c: kOk, w: FontWeight.w700, h: 1.6)),
+              const SizedBox(height: 12),
+              GradButton('ثبّت الآن', icon: Icons.system_update_alt_rounded, onTap: _install),
+              if (_msg.isNotEmpty) ...[
+                const SizedBox(height: 10),
+                Container(
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                      color: kBadBg, borderRadius: BorderRadius.circular(14)),
+                  child: Text(_msg, style: T(13, c: kBad, h: 1.6)),
+                ),
+              ],
+              const SizedBox(height: 8),
+              _later('لاحقًا'),
+            ]);
+      case UpState.error:
+        return Column(
+            key: const ValueKey('err'),
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Container(
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                    color: kBadBg, borderRadius: BorderRadius.circular(14)),
+                child: Text(m.error, style: T(13, c: kBad, h: 1.6)),
+              ),
+              const SizedBox(height: 12),
+              GradButton('حاول تاني',
+                  icon: Icons.refresh_rounded,
+                  onTap: () => m.begin(widget.u, force: true)),
+              const SizedBox(height: 8),
+              _later('لاحقًا'),
+            ]);
+      case UpState.idle:
+      case UpState.downloading:
+        final p = m.progress;
+        return Column(
+            key: const ValueKey('dl'),
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
               Row(children: [
                 Expanded(
-                    child: Text(inst ? 'بيتم التثبيت…' : 'بنحمّل التحديث…',
-                        style: T(14, w: FontWeight.w800))),
-                if (!inst)
-                  Text('${(_p * 100).round()}%',
-                      style: T(14, c: kRed, w: FontWeight.w800)),
+                    child: Text('بنحمّل التحديث…', style: T(14, w: FontWeight.w800))),
+                Text('${(p * 100).round()}%',
+                    style: T(14, c: kRed, w: FontWeight.w800)),
               ]),
               const SizedBox(height: 10),
               ClipRRect(
@@ -351,7 +548,7 @@ class _UpdateSheetState extends State<_UpdateSheet>
                 child: SizedBox(
                   height: 10,
                   child: TweenAnimationBuilder<double>(
-                    tween: Tween(begin: 0, end: inst ? 1 : _p),
+                    tween: Tween(begin: 0, end: p),
                     duration: const Duration(milliseconds: 350),
                     curve: Curves.easeOutCubic,
                     builder: (_, v, _) => Stack(children: [
@@ -368,39 +565,10 @@ class _UpdateSheetState extends State<_UpdateSheet>
               ),
               const SizedBox(height: 8),
               Text(
-                  inst
-                      ? 'اضغط «تحديث» في نافذة أندرويد، والتطبيق هيفتح لوحده بعد التثبيت.'
-                      : 'متقفلش التطبيق لحد ما التحميل يخلص.',
+                  'التحميل شغال في الخلفية وبتشوفه في الإشعارات — تقدر تقفل النافذة وتكمّل شغلك، وهيجيلك إشعار لما يجهز.',
                   style: T(12.5, c: kMute, w: FontWeight.w500, h: 1.6)),
-            ]);
-      case _Phase.error:
-        return Column(
-            key: const ValueKey('err'),
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                    color: kBadBg, borderRadius: BorderRadius.circular(14)),
-                child: Text(_err, style: T(13, c: kBad, h: 1.6)),
-              ),
-              const SizedBox(height: 12),
-              GradButton('حاول تاني', icon: Icons.refresh_rounded, onTap: _start),
-              const SizedBox(height: 8),
-              GhostButton('لاحقًا', onTap: () => Navigator.of(context).maybePop()),
-            ]);
-      case _Phase.idle:
-        return Column(
-            key: const ValueKey('idle'),
-            crossAxisAlignment: CrossAxisAlignment.stretch,
-            children: [
-              GradButton('حدّث الآن',
-                  icon: Icons.download_rounded, onTap: _start),
-              const SizedBox(height: 8),
-              Center(
-                child: GhostButton('لاحقًا',
-                    onTap: () => Navigator.of(context).maybePop()),
-              ),
+              const SizedBox(height: 10),
+              _later('إخفاء'),
             ]);
     }
   }

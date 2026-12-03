@@ -512,7 +512,11 @@ class _BranchPageState extends State<BranchPage> {
       builder: (_) => Directionality(
         textDirection: TextDirection.rtl,
         child: EditSheet(
-            item: it, branch: b, canPrice: canPrice, canItems: canItems),
+            item: it,
+            branch: b,
+            canPrice: canPrice,
+            canItems: canItems,
+            canToggle: canToggle),
       ),
     );
     if (res != null && mounted) toast(context, res);
@@ -695,7 +699,7 @@ class _BranchSettingsState extends State<_BranchSettings> {
               child: Text('لا توجد صورة غلاف', style: T(13, c: kMute)),
             ));
     if (cv is String && cv.startsWith('http')) {
-      return Image.network(cv, fit: BoxFit.cover, errorBuilder: (_, _, _) => fallback);
+      return netImg(cv, fit: BoxFit.cover, cacheW: 900, fallback: fallback);
     }
     return fallback;
   }
@@ -749,25 +753,50 @@ class _BranchSettingsState extends State<_BranchSettings> {
 
 // ───────────────────────── شيت التعديل ─────────────────────────
 
+// ───────────── محرر الصنف (نفس حقول الموقع) ─────────────
+
+const List<String> _kStdSizes = ['8oz', '12oz', '16oz', '20oz'];
+
+num _zRank(String n) {
+  if (RegExp(r'\d').hasMatch(n)) {
+    final f = double.tryParse(n.replaceAll(RegExp(r'[^0-9.]'), ''));
+    if (f != null) return f;
+  }
+  const m = {'XS': .5, 'S': 1, 'M': 2, 'L': 3, 'XL': 4};
+  return m[n.trim().toUpperCase()] ?? 999;
+}
+
+class _Sz {
+  final String name;
+  final TextEditingController c;
+  _Sz(this.name, String price) : c = TextEditingController(text: price);
+}
+
 class EditSheet extends StatefulWidget {
   final Item? item; // null = صنف جديد
   final Branch branch;
-  final bool canPrice, canItems;
+  final bool canPrice, canItems, canToggle;
   const EditSheet(
       {super.key,
       required this.item,
       required this.branch,
       required this.canPrice,
-      required this.canItems});
+      required this.canItems,
+      this.canToggle = true});
   @override
   State<EditSheet> createState() => _EditSheetState();
 }
 
 class _EditSheetState extends State<EditSheet> {
-  late final TextEditingController _name, _emoji, _d;
-  late final List<TextEditingController> _p;
+  late final TextEditingController _name, _nameEn, _ingAr, _ingEn, _emoji, _d, _p, _extra;
+  final List<_Sz> _sz = [];
   late String _cat;
-  bool _busy = false;
+  late String _img;
+  late Map<String, String> _zim;
+  String _imgKey = ''; // '' = الصورة الأساسية، غير كده = اسم الحجم
+  bool _avail = true, _new = false, _prio = false, _noSug = false;
+  final Set<String> _others = {};
+  bool _busy = false, _upl = false;
   String? _err;
 
   bool get isNew => widget.item == null;
@@ -777,24 +806,130 @@ class _EditSheetState extends State<EditSheet> {
     super.initState();
     final it = widget.item;
     _name = TextEditingController(text: it?.name ?? '');
+    _nameEn = TextEditingController(text: it?.nameEn ?? '');
+    _ingAr = TextEditingController(text: it?.ingAr ?? '');
+    _ingEn = TextEditingController(text: it?.ingEn ?? '');
     _emoji = TextEditingController(text: it?.emoji ?? '');
     _d = TextEditingController(
         text: (it != null && it.discount > 0) ? fmtNum(it.discount) : '');
-    _p = it == null
-        ? [TextEditingController()]
-        : List.generate(
-            it.sizes.length, (i) => TextEditingController(text: fmtNum(it.rawPrice(i))));
+    _p = TextEditingController(text: it == null ? '' : fmtNum(it.rawPrice(0)));
+    _extra = TextEditingController();
+    if (it != null &&
+        (it.sizes.length > 1 || (it.sizes.length == 1 && it.sizes[0].isNotEmpty))) {
+      for (var i = 0; i < it.sizes.length; i++) {
+        _sz.add(_Sz(it.sizes[i], fmtNum(it.rawPrice(i))));
+      }
+    }
     final cats = catsOf(widget.branch.id);
     _cat = it?.cat ?? (cats.isNotEmpty ? cats.first.code : '');
+    _img = it?.img0 ?? '';
+    _zim = {...?it?.zim};
+    _avail = it == null ? true : !it.hidden;
+    _new = it?.isNew ?? false;
+    _prio = it?.prio ?? false;
+    _noSug = it?.noSuggest ?? false;
+  }
+
+  @override
+  void dispose() {
+    for (final c in [_name, _nameEn, _ingAr, _ingEn, _emoji, _d, _p, _extra]) {
+      c.dispose();
+    }
+    for (final s in _sz) {
+      s.c.dispose();
+    }
+    super.dispose();
+  }
+
+  String get _curImg => _imgKey.isEmpty ? _img : (_zim[_imgKey] ?? '');
+
+  Future<void> _pickImg() async {
+    final f = await pickImage();
+    if (f == null) return;
+    setState(() {
+      _upl = true;
+      _err = null;
+    });
+    try {
+      final url = await uploadImage(f, w: 900);
+      if (!mounted) return;
+      setState(() {
+        if (_imgKey.isEmpty) {
+          _img = url;
+        } else {
+          _zim[_imgKey] = url;
+        }
+      });
+    } catch (e) {
+      if (mounted) setState(() => _err = e.toString().replaceFirst('Exception: ', ''));
+    }
+    if (mounted) setState(() => _upl = false);
+  }
+
+  void _delImg() => setState(() {
+        if (_imgKey.isEmpty) {
+          _img = '';
+        } else {
+          _zim.remove(_imgKey);
+        }
+      });
+
+  void _toggleSize(String n) {
+    setState(() {
+      final i = _sz.indexWhere((s) => s.name == n);
+      if (i >= 0) {
+        _sz.removeAt(i);
+        _zim.remove(n);
+        if (_imgKey == n) _imgKey = '';
+      } else {
+        _sz.add(_Sz(n, ''));
+        _sz.sort((a, b) => _zRank(a.name).compareTo(_zRank(b.name)));
+      }
+    });
+  }
+
+  void _addExtra() {
+    final n = _extra.text.trim();
+    if (n.isEmpty) return;
+    if (!_sz.any((s) => s.name == n)) _toggleSize(n);
+    _extra.clear();
+  }
+
+  Map<String, String> _zimOut(Iterable<String> orig, Iterable<String> sizeNames) {
+    final out = <String, String>{for (final k in orig) k: ''};
+    _zim.forEach((k, v) {
+      if (v.isNotEmpty && sizeNames.contains(k)) out[k] = v;
+    });
+    return out;
   }
 
   Future<void> _save() async {
     final it = widget.item;
-    final prices = _p.map((c) => num.tryParse(c.text.trim())).toList();
-    if (widget.canPrice || isNew) {
-      if (prices.any((p) => p == null || p < 0)) {
-        setState(() => _err = 'اكتب أسعار صحيحة');
-        return;
+    final editItems = widget.canItems || isNew;
+    final editPrice = widget.canPrice || isNew;
+    final name = _name.text.trim();
+    if (editItems && name.isEmpty) {
+      setState(() => _err = 'اكتب اسم الصنف');
+      return;
+    }
+    num? single;
+    final zp = <num>[];
+    if (editPrice) {
+      if (_sz.isNotEmpty) {
+        for (final s in _sz) {
+          final n = num.tryParse(s.c.text.trim());
+          if (n == null || n < 0) {
+            setState(() => _err = 'اكتب سعر ${s.name}');
+            return;
+          }
+          zp.add(n);
+        }
+      } else {
+        single = num.tryParse(_p.text.trim());
+        if (single == null || single < 0) {
+          setState(() => _err = 'اكتب سعر صحيح');
+          return;
+        }
       }
     }
     final d = _d.text.trim().isEmpty ? 0 : num.tryParse(_d.text.trim());
@@ -802,49 +937,80 @@ class _EditSheetState extends State<EditSheet> {
       setState(() => _err = 'الخصم لازم يكون من 0 إلى 90');
       return;
     }
-    if (isNew && _name.text.trim().isEmpty) {
-      setState(() => _err = 'اكتب اسم الصنف');
-      return;
-    }
     setState(() {
       _busy = true;
       _err = null;
     });
-    try {
-      if (isNew) {
-        final id = '${widget.branch.id}c${DateTime.now().millisecondsSinceEpoch}';
-        await addCustomItem(widget.branch.id, {
-          'id': id,
-          'n': _name.text.trim(),
-          'c': _cat,
-          'e': _emoji.text.trim(),
-          'p': prices[0],
-          'd': d,
-          'x': false,
-        });
-        if (mounted) Navigator.pop(context, 'تمت إضافة الصنف ✓');
-        return;
+    final names = _sz.map((s) => s.name).toList();
+    Map<String, dynamic> common(Iterable<String> origZim) {
+      final m = <String, dynamic>{};
+      if (editItems) {
+        m['n'] = name;
+        m[kKeyNameEn] = _nameEn.text.trim();
+        m['e'] = _emoji.text.trim();
+        m['i'] = _img;
+        m['zim'] = _zimOut(origZim, names);
+        m[kKeyIngAr] = _ingAr.text.trim();
+        m[kKeyIngEn] = _ingEn.text.trim();
+        m['w'] = _new;
+        m['r'] = _prio;
+        m['nx'] = _noSug;
       }
-      final patch = <String, dynamic>{};
-      if (widget.canPrice) {
-        patch['d'] = d;
-        if (it!.sizes.length > 1) {
-          patch['z'] = [
-            for (var i = 0; i < it.sizes.length; i++) '${it.sizes[i]}=${fmtNum(prices[i]!)}'
-          ].join(',');
-        } else if (it.sizePrices[0] != null && it.sizes[0].isNotEmpty) {
-          patch['z'] = '${it.sizes[0]}=${fmtNum(prices[0]!)}';
+      if (editPrice) {
+        m['d'] = d;
+        if (_sz.isNotEmpty) {
+          m['z'] = [for (var i = 0; i < _sz.length; i++) '${_sz[i].name}=${fmtNum(zp[i])}']
+              .join(',');
+          m['p'] = zp.first;
         } else {
-          patch['p'] = prices[0];
+          m['z'] = '';
+          m['p'] = single;
         }
       }
-      if (widget.canItems) {
-        if (_name.text.trim().isNotEmpty) patch['n'] = _name.text.trim();
-        patch['e'] = _emoji.text.trim();
-        patch['c'] = _cat;
+      if (widget.canToggle || isNew) m['x'] = !_avail;
+      return m;
+    }
+
+    try {
+      final ts = DateTime.now().millisecondsSinceEpoch;
+      if (isNew) {
+        await addCustomItem(widget.branch.id,
+            {...common(const []), 'id': '${widget.branch.id}~$ts', 'c': _cat});
+      } else {
+        await patchItem(it!, {...common(it.zim.keys), if (editItems) 'c': _cat});
       }
-      await patchItem(it!, patch);
-      if (mounted) Navigator.pop(context, 'تم الحفظ ✓');
+      var n = 0;
+      if (editItems && editPrice) {
+        for (final id in _others) {
+          final br = branchById(id);
+          if (br == null) continue;
+          final list = gCfg?.items(br) ?? const <Item>[];
+          Item? hit;
+          for (final x in list) {
+            if (x.name.trim().toLowerCase() == name.toLowerCase()) {
+              hit = x;
+              break;
+            }
+          }
+          final cats = catsOf(id);
+          final cat = cats.any((c) => c.code == _cat)
+              ? _cat
+              : (cats.isNotEmpty ? cats.first.code : _cat);
+          if (hit != null) {
+            await patchItem(hit, {...common(hit.zim.keys), 'c': cat});
+          } else {
+            await addCustomItem(id, {...common(const []), 'id': '$id~$ts', 'c': cat});
+          }
+          n++;
+        }
+      }
+      if (mounted) {
+        Navigator.pop(
+            context,
+            isNew
+                ? 'تمت إضافة الصنف ✓'
+                : (n > 0 ? 'تم الحفظ وتطبيقه على $n فرع ✓' : 'تم الحفظ ✓'));
+      }
     } catch (_) {
       if (mounted) {
         setState(() {
@@ -868,116 +1034,322 @@ class _EditSheetState extends State<EditSheet> {
     }
   }
 
+  // ───── عناصر مساعدة ─────
+  Widget _sec(String t, [String? sub]) => Padding(
+        padding: const EdgeInsets.only(top: 20, bottom: 8),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Text(t, style: T(16, w: FontWeight.w800)),
+          if (sub != null)
+            Padding(
+              padding: const EdgeInsets.only(top: 2),
+              child: Text(sub, style: T(12, c: kMute, w: FontWeight.w500, h: 1.5)),
+            ),
+        ]),
+      );
+
+  Widget _tf(TextEditingController c, String label,
+          {String? hint, String? helper, int lines = 1, bool ltr = false, bool numeric = false, String? suffix, ValueChanged<String>? onChanged}) =>
+      TextField(
+        controller: c,
+        style: T(15),
+        minLines: lines,
+        maxLines: lines,
+        textDirection: ltr ? TextDirection.ltr : null,
+        onChanged: onChanged,
+        keyboardType: numeric
+            ? const TextInputType.numberWithOptions(decimal: true)
+            : (lines > 1 ? TextInputType.multiline : TextInputType.text),
+        decoration: InputDecoration(
+            labelText: label, hintText: hint, helperText: helper, suffixText: suffix),
+      );
+
+  Widget _pill(String t, bool on, VoidCallback f, {IconData? icon, Color? color}) {
+    final col = color ?? kRed;
+    return GestureDetector(
+      onTap: () {
+        tap();
+        f();
+      },
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 200),
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 9),
+        decoration: BoxDecoration(
+          color: on ? col : Colors.white,
+          borderRadius: BorderRadius.circular(99),
+          border: Border.all(color: on ? col : kLine),
+        ),
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          if (icon != null) ...[
+            Icon(icon, size: 15, color: on ? Colors.white : kMute),
+            const SizedBox(width: 5),
+          ],
+          Text(t, style: T(13, w: FontWeight.w700, c: on ? Colors.white : kInk)),
+        ]),
+      ),
+    );
+  }
+
+  Widget _imageSection() {
+    final u = _curImg;
+    final keys = <String>['', ..._sz.map((s) => s.name)];
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      _sec(_sz.isEmpty ? 'صورة الصنف' : 'صورة كل حجم',
+          _sz.isEmpty
+              ? 'يفضّل صورة مربعة وواضحة، بتتضغط وتتحسّن تلقائياً قبل الرفع.'
+              : 'اختر الحجم وارفع صورته. الحجم اللي مفيهوش صورة بيستخدم الصورة «الأساسية».'),
+      if (_sz.isNotEmpty)
+        Padding(
+          padding: const EdgeInsets.only(bottom: 10),
+          child: Wrap(spacing: 8, runSpacing: 8, children: [
+            for (final k in keys)
+              _pill(k.isEmpty ? 'الأساسية' : k, _imgKey == k, () => setState(() => _imgKey = k),
+                  icon: (k.isEmpty ? _img : (_zim[k] ?? '')).isNotEmpty
+                      ? Icons.check_circle_rounded
+                      : Icons.circle_outlined),
+          ]),
+        ),
+      Container(
+        height: 180,
+        width: double.infinity,
+        decoration: BoxDecoration(
+          color: const Color(0xFFF3EFEC),
+          borderRadius: BorderRadius.circular(18),
+          border: Border.all(color: kLine),
+        ),
+        child: ClipRRect(
+          borderRadius: BorderRadius.circular(18),
+          child: _upl
+              ? const Center(child: CircularProgressIndicator(strokeWidth: 2.6, color: kRed))
+              : (u.isEmpty
+                  ? Center(
+                      child: Column(mainAxisSize: MainAxisSize.min, children: [
+                      const Icon(Icons.image_outlined, size: 38, color: kMute),
+                      const SizedBox(height: 6),
+                      Text(_imgKey.isEmpty ? 'مفيش صورة' : 'هتستخدم الصورة الأساسية',
+                          style: T(13, c: kMute)),
+                    ]))
+                  : anyImage(u, fit: BoxFit.contain, width: double.infinity, height: 180, cacheW: 900)),
+        ),
+      ),
+      const SizedBox(height: 10),
+      Row(children: [
+        Expanded(
+            child: GhostButton(u.isEmpty ? 'رفع صورة' : 'تغيير الصورة',
+                icon: Icons.upload_rounded, onTap: _upl ? null : _pickImg)),
+        if (u.isNotEmpty) ...[
+          const SizedBox(width: 8),
+          GhostButton('حذف', icon: Icons.delete_outline_rounded, color: kBad, onTap: _delImg),
+        ],
+      ]),
+    ]);
+  }
+
+  Widget _sizesSection() {
+    final names = <String>[..._kStdSizes, ..._sz.map((s) => s.name).where((n) => !_kStdSizes.contains(n))];
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      _sec('نوع الكوب والسعر',
+          'اختر نوع الكوب (8 / 12 / 16 / 20) ثم اكتب سعره. لو الصنف بحجم واحد سيب الأحجام فاضية.'),
+      Wrap(spacing: 8, runSpacing: 8, children: [
+        for (final n in names) _pill(n, _sz.any((s) => s.name == n), () => _toggleSize(n)),
+      ]),
+      const SizedBox(height: 10),
+      Row(children: [
+        Expanded(
+            child: TextField(
+          controller: _extra,
+          style: T(15),
+          textDirection: TextDirection.ltr,
+          onSubmitted: (_) => _addExtra(),
+          decoration: const InputDecoration(hintText: 'حجم آخر: L أو 24oz'),
+        )),
+        const SizedBox(width: 8),
+        GhostButton('إضافة', icon: Icons.add_rounded, onTap: _addExtra),
+      ]),
+      const SizedBox(height: 10),
+      if (_sz.isEmpty)
+        _tf(_p, 'السعر', numeric: true, suffix: 'ج.م')
+      else
+        for (final s in _sz)
+          Padding(
+            padding: const EdgeInsets.only(bottom: 10),
+            child: Row(children: [
+              Container(
+                width: 74,
+                height: 52,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                    color: const Color(0xFFF3EFEC), borderRadius: BorderRadius.circular(14)),
+                child: Text(s.name, style: T(14, w: FontWeight.w800)),
+              ),
+              const SizedBox(width: 8),
+              Expanded(child: _tf(s.c, 'السعر', numeric: true, suffix: 'ج.م')),
+              IconButton(
+                  onPressed: () => _toggleSize(s.name),
+                  icon: const Icon(Icons.close_rounded, color: kMute)),
+            ]),
+          ),
+    ]);
+  }
+
   @override
   Widget build(BuildContext context) {
     final it = widget.item;
     final cats = catsOf(widget.branch.id);
-    final showPrice = widget.canPrice || isNew;
+    final editItems = widget.canItems || isNew;
+    final editPrice = widget.canPrice || isNew;
+    final mq = MediaQuery.of(context);
+    final h = (mq.size.height * .9 - mq.viewInsets.bottom).clamp(340.0, mq.size.height).toDouble();
     return Padding(
-      padding: EdgeInsets.fromLTRB(20, 0, 20, 20 + MediaQuery.of(context).viewInsets.bottom),
-      child: SingleChildScrollView(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Text(isNew ? 'صنف جديد' : '${it!.emoji} ${it.name}',
-                style: T(20, w: FontWeight.w800)),
-            const SizedBox(height: 16),
-            if (widget.canItems) ...[
-              Row(children: [
-                Expanded(
-                    child: TextField(
-                        controller: _name,
-                        style: T(15),
-                        decoration: const InputDecoration(labelText: 'اسم الصنف'))),
-                const SizedBox(width: 10),
-                SizedBox(
-                    width: 80,
-                    child: TextField(
-                        controller: _emoji,
-                        textAlign: TextAlign.center,
-                        style: T(18),
-                        decoration: const InputDecoration(labelText: 'إيموجي'))),
-              ]),
-              const SizedBox(height: 12),
-              SizedBox(
-                height: 40,
-                child: ListView(scrollDirection: Axis.horizontal, children: [
-                  for (final c in cats)
+      padding: EdgeInsets.only(bottom: mq.viewInsets.bottom),
+      child: SizedBox(
+        height: h,
+        child: Column(children: [
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 8, 6),
+            child: Row(children: [
+              Expanded(
+                  child: Text(isNew ? 'صنف جديد' : 'تعديل الصنف',
+                      style: T(20, w: FontWeight.w800))),
+              IconButton(
+                  onPressed: () => Navigator.pop(context),
+                  icon: const Icon(Icons.close_rounded, color: kMute)),
+            ]),
+          ),
+          const Divider(height: 1, color: kLine),
+          Expanded(
+            child: SingleChildScrollView(
+              keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
+              padding: const EdgeInsets.fromLTRB(20, 0, 20, 16),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+                if (editItems) _imageSection(),
+                if (editItems) ...[
+                  _sec('بيانات الصنف'),
+                  _tf(_name, 'اسم الصنف'),
+                  const SizedBox(height: 12),
+                  _tf(_nameEn, 'الاسم بالإنجليزي (اختياري)',
+                      hint: 'English name',
+                      ltr: true,
+                      helper: 'يظهر للعميل لما يختار النسخة الإنجليزية. لو فاضي يظهر الاسم العادي.'),
+                  const SizedBox(height: 12),
+                  _tf(_ingAr, 'المكونات (اختياري)',
+                      hint: 'مثال: لبن، إسبريسو، كراميل',
+                      lines: 2,
+                      helper: 'اكتبها مفصولة بفاصلة. لو سبتها فاضية مش هتظهر للعميل.'),
+                  const SizedBox(height: 12),
+                  _tf(_ingEn, 'المكونات بالإنجليزي (اختياري)',
+                      hint: 'e.g. Milk, espresso, caramel',
+                      lines: 2,
+                      ltr: true,
+                      helper: 'تظهر في النسخة الإنجليزية. لو فاضية يظهر العربي.'),
+                  _sec('القسم'),
+                  SizedBox(
+                    height: 42,
+                    child: ListView(scrollDirection: Axis.horizontal, children: [
+                      for (final c in cats)
+                        Padding(
+                          padding: const EdgeInsets.only(left: 8),
+                          child: _pill('${c.emoji} ${c.name}'.trim(), _cat == c.code,
+                              () => setState(() => _cat = c.code), color: kSide),
+                        ),
+                    ]),
+                  ),
+                  const SizedBox(height: 12),
+                  _tf(_emoji, 'إيموجي بديل', hint: '🍽️', helper: 'يظهر لو مفيش صورة'),
+                ],
+                if (editPrice) ...[
+                  const SizedBox(height: 12),
+                  _tf(_d, 'خصم %', numeric: true, helper: 'اتركه فاضي لو مفيش خصم'),
+                  _sizesSection(),
+                ],
+                if (editItems || widget.canToggle) ...[
+                  _sec('الظهور والاقتراحات'),
+                  if (widget.canToggle || isNew)
+                    SwitchTile('متاح للطلب', 'لو أوقفته يظهر للعميل «غير متاح حالياً»', _avail,
+                        (v) => setState(() => _avail = v)),
+                  if (editItems) ...[
+                    SwitchTile('شارة «جديد»', 'تظهر بجانب اسم الصنف', _new,
+                        (v) => setState(() => _new = v)),
+                    SwitchTile('أولوية في الاقتراحات ⭐', 'يُقترح على العميل أكتر', _prio,
+                        (v) => setState(() => _prio = v)),
+                    SwitchTile('عدم الاقتراح', 'لا يظهر ضمن «يكمّل طلبك»', _noSug,
+                        (v) => setState(() => _noSug = v)),
+                  ],
+                ],
+                if (editItems && editPrice && branches.length > 1) ...[
+                  _sec('تطبيق على فروع أخرى',
+                      'اختر الفروع: لو الصنف موجود بنفس الاسم يتحدّث الاسم والسعر والخصم والأحجام والصورة، ولو مش موجود يتضاف منه نسخة.'),
+                  for (final b in branches.where((b) => b.id != widget.branch.id))
                     Padding(
-                      padding: const EdgeInsets.only(left: 8),
+                      padding: const EdgeInsets.only(bottom: 8),
                       child: GestureDetector(
-                        onTap: () => setState(() => _cat = c.code),
+                        onTap: () {
+                          tap();
+                          setState(() =>
+                              _others.contains(b.id) ? _others.remove(b.id) : _others.add(b.id));
+                        },
                         child: AnimatedContainer(
                           duration: const Duration(milliseconds: 200),
-                          padding: const EdgeInsets.symmetric(horizontal: 14),
-                          alignment: Alignment.center,
+                          padding: const EdgeInsets.all(10),
                           decoration: BoxDecoration(
-                            color: _cat == c.code ? kSide : Colors.white,
-                            borderRadius: BorderRadius.circular(99),
-                            border: Border.all(color: _cat == c.code ? kSide : kLine),
+                            color: _others.contains(b.id) ? kBadBg : Colors.white,
+                            borderRadius: BorderRadius.circular(16),
+                            border: Border.all(
+                                color: _others.contains(b.id) ? kRed : kLine,
+                                width: _others.contains(b.id) ? 1.6 : 1),
                           ),
-                          child: Text('${c.emoji} ${c.name}'.trim(),
-                              style: T(13,
-                                  w: FontWeight.w700,
-                                  c: _cat == c.code ? Colors.white : kInk)),
+                          child: Row(children: [
+                            branchLogo(b.id, size: 36),
+                            const SizedBox(width: 10),
+                            Expanded(child: Text(b.name, style: T(14, w: FontWeight.w800))),
+                            Icon(
+                                _others.contains(b.id)
+                                    ? Icons.check_circle_rounded
+                                    : Icons.circle_outlined,
+                                color: _others.contains(b.id) ? kRed : kMute),
+                          ]),
                         ),
                       ),
                     ),
-                ]),
-              ),
-              const SizedBox(height: 12),
-            ],
-            if (showPrice) ...[
-              for (var i = 0; i < _p.length; i++)
+                ],
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 220),
+                  child: _err == null
+                      ? const SizedBox(width: double.infinity)
+                      : Padding(
+                          padding: const EdgeInsets.only(top: 12),
+                          child: Container(
+                            padding: const EdgeInsets.all(10),
+                            decoration: BoxDecoration(
+                                color: kBadBg, borderRadius: BorderRadius.circular(12)),
+                            child: Text(_err!, style: T(13, c: kBad)),
+                          ),
+                        ),
+                ),
+              ]),
+            ),
+          ),
+          const Divider(height: 1, color: kLine),
+          Padding(
+            padding: EdgeInsets.fromLTRB(20, 12, 20, 12 + (mq.viewInsets.bottom > 0 ? 0 : mq.padding.bottom)),
+            child: Column(mainAxisSize: MainAxisSize.min, children: [
+              Row(children: [
+                Expanded(
+                    child: GradButton('حفظ', icon: Icons.check_rounded, busy: _busy, onTap: _save)),
+                const SizedBox(width: 10),
+                GhostButton('إلغاء', onTap: () => Navigator.pop(context)),
+              ]),
+              if (!isNew && widget.canItems)
                 Padding(
-                  padding: const EdgeInsets.only(bottom: 12),
-                  child: TextField(
-                    controller: _p[i],
-                    style: T(15),
-                    keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                    decoration: InputDecoration(
-                      labelText: (it != null && it.sizes.length > 1)
-                          ? 'سعر ${it.sizes[i]}'
-                          : 'السعر',
-                      suffixText: 'ج.م',
-                    ),
+                  padding: const EdgeInsets.only(top: 6),
+                  child: TextButton.icon(
+                    onPressed: _delete,
+                    icon: const Icon(Icons.delete_outline_rounded, color: kBad),
+                    label: Text('حذف الصنف', style: T(14, c: kBad, w: FontWeight.w800)),
                   ),
                 ),
-              TextField(
-                controller: _d,
-                style: T(15),
-                keyboardType: const TextInputType.numberWithOptions(decimal: true),
-                decoration: const InputDecoration(
-                    labelText: 'خصم %', helperText: 'سيبه فاضي لو مفيش خصم'),
-              ),
-            ],
-            AnimatedSize(
-              duration: const Duration(milliseconds: 220),
-              child: _err == null
-                  ? const SizedBox(width: double.infinity)
-                  : Padding(
-                      padding: const EdgeInsets.only(top: 12),
-                      child: Container(
-                        padding: const EdgeInsets.all(10),
-                        decoration: BoxDecoration(
-                            color: kBadBg, borderRadius: BorderRadius.circular(12)),
-                        child: Text(_err!, style: T(13, c: kBad)),
-                      ),
-                    ),
-            ),
-            const SizedBox(height: 16),
-            GradButton('حفظ', icon: Icons.check_rounded, busy: _busy, onTap: _save),
-            if (!isNew && widget.canItems) ...[
-              const SizedBox(height: 8),
-              TextButton.icon(
-                onPressed: _delete,
-                icon: const Icon(Icons.delete_outline_rounded, color: kBad),
-                label: Text('حذف الصنف', style: T(14, c: kBad, w: FontWeight.w800)),
-              ),
-            ],
-          ],
-        ),
+            ]),
+          ),
+        ]),
       ),
     );
   }
