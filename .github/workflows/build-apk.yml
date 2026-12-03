@@ -64,10 +64,15 @@ jobs:
 
       - name: Build release APK
         run: |
-          flutter build apk --release \
-            --build-name=1.0.${{ github.run_number }} \
-            --build-number=${{ github.run_number }} \
-            --dart-define=REPO=${{ github.repository }}
+          for i in 1 2 3; do
+            flutter build apk --release \
+              --build-name=1.0.${{ github.run_number }} \
+              --build-number=${{ github.run_number }} \
+              --dart-define=REPO=${{ github.repository }} && exit 0
+            echo "::warning::المحاولة $i فشلت — هنعيد بعد دقيقة (غالبًا ضغط على سيرفر Maven)"
+            sleep 60
+          done
+          exit 1
 
       - name: Create version.json
         run: |

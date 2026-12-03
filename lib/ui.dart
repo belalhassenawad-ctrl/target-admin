@@ -389,10 +389,20 @@ Widget branchLogo(String id, {double size = 44}) => Container(
         borderRadius: BorderRadius.circular(size * .28),
         border: Border.all(color: const Color(0x14000000)),
       ),
-      child: Image.asset('assets/logos/$id.webp',
-          fit: BoxFit.contain,
-          errorBuilder: (_, _, _) => const Icon(Icons.storefront, color: kMute)),
+      child: _logoImg(id),
     );
+
+Widget _logoImg(String id) {
+  final lg = gCfg?.branchCfg(id)['lg'];
+  final asset = Image.asset('assets/logos/$id.webp',
+      fit: BoxFit.contain,
+      errorBuilder: (_, _, _) => const Icon(Icons.storefront, color: kMute));
+  if (lg is String && lg.startsWith('http')) {
+    return Image.network(lg,
+        fit: BoxFit.contain, errorBuilder: (_, _, _) => asset);
+  }
+  return asset;
+}
 
 Widget itemThumb(Item it, {double size = 52}) {
   final fallback = Container(

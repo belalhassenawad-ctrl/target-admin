@@ -250,6 +250,9 @@ List<Item> buildItems(Branch br, Map<String, dynamic> cfg) {
 final db = FirebaseFirestore.instance;
 final DocumentReference<Map<String, dynamic>> cfgRef = db.doc('cfg/menu');
 
+/// آخر مخزن إعدادات شغّال (علشان الودجتس البسيطة زي branchLogo تقرا اللوجو المخصّص).
+CfgStore? gCfg;
+
 Future<void> patchItem(Item it, Map<String, dynamic> patch) async {
   if (!it.custom) {
     await cfgRef.set({
@@ -277,6 +280,31 @@ Future<void> patchBranch(String id, Map<String, dynamic> patch) => cfgRef.set({
       'br': {id: patch}
     }, SetOptions(merge: true));
 
+/// دمج (merge) حقل أو أكتر في cfg/menu — القوائم بتتبدّل كاملة والخرايط بتتدمج.
+Future<void> patchCfg(Map<String, dynamic> patch) =>
+    cfgRef.set(patch, SetOptions(merge: true));
+
+/// المفاتيح اللي النسخة الاحتياطية بتحفظها (نفس payload() في الموقع).
+const backupKeys = [
+  'o', 'a', 'k', 'ck', 'br', 'co', 'of', 'hm', 'pg', 'bot', 'gf', 'push',
+  'mv', 'mva', 'mvb'
+];
+
+/// الأصناف الأساسية المحذوفة (del=true) لفرع معيّن.
+List<String> deletedKeys(Map<String, dynamic> cfg, String branchId) {
+  final o = (cfg['o'] as Map?) ?? {};
+  final re = RegExp('^' + RegExp.escape(branchId) + r'\d+$');
+  final out = <String>[];
+  o.forEach((k, v) {
+    if (re.hasMatch('$k') && v is Map && v['del'] == true) out.add('$k');
+  });
+  return out;
+}
+
+Future<void> restoreDeleted(List<String> keys) => cfgRef.set({
+      'o': {for (final k in keys) k: {'del': false}}
+    }, SetOptions(merge: true));
+
 Future<void> setBot(bool off, String by) => cfgRef.set({
       'bot': {'off': off, 'at': DateTime.now().millisecondsSinceEpoch, 'by': by}
     }, SetOptions(merge: true));
@@ -290,6 +318,7 @@ class CfgStore extends ChangeNotifier {
   StreamSubscription? _sub;
 
   CfgStore() {
+    gCfg = this;
     _sub = cfgRef.snapshots().listen((s) {
       cfg = s.data() ?? {};
       loaded = true;
@@ -308,12 +337,20 @@ class CfgStore extends ChangeNotifier {
   Map<String, dynamic> branchCfg(String id) =>
       ((cfg['br'] as Map?)?[id] as Map?)?.cast<String, dynamic>() ?? {};
 
+  Map<String, dynamic> _m(String k) =>
+      ((cfg[k] as Map?) ?? {}).cast<String, dynamic>();
+  Map<String, dynamic> get gf => _m('gf');
+  Map<String, dynamic> get hm => _m('hm');
+  Map<String, dynamic> get push => _m('push');
+  bool get gfOn => cfg['gf'] == null ? true : (gf['on'] == 1 || gf['on'] == true);
+
   bool get botOff => ((cfg['bot'] as Map?)?['off']) == true;
   Map<String, dynamic> get bot =>
       ((cfg['bot'] as Map?) ?? {}).cast<String, dynamic>();
 
   @override
   void dispose() {
+    if (gCfg == this) gCfg = null;
     _sub?.cancel();
     super.dispose();
   }

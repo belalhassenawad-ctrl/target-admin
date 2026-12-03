@@ -2,6 +2,7 @@ import 'package:animations/animations.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
+import '../site.dart';
 import '../theme.dart';
 import '../ui.dart';
 
@@ -81,6 +82,15 @@ class _BranchPageState extends State<BranchPage> {
                     ]),
                   ),
                 ]),
+              ),
+              const SizedBox(height: 10),
+              Reveal(
+                index: 1,
+                child: Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: GhostButton('معاينة الفرع',
+                      icon: Icons.visibility_outlined, onTap: () => previewBranch(b.id)),
+                ),
               ),
               const SizedBox(height: 14),
               Reveal(
@@ -546,34 +556,60 @@ class _BranchSettingsState extends State<_BranchSettings> {
   @override
   Widget build(BuildContext context) {
     final id = widget.branch.id;
+    final bc = widget.cfg.branchCfg(id);
     return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
       AppCard(
-        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
           Text('هوية الفرع', style: T(17, w: FontWeight.w800)),
           const SizedBox(height: 12),
           Row(children: [
             branchLogo(id, size: 76),
             const SizedBox(width: 14),
             Expanded(
-              child: Text('تغيير اللوجو والغلاف بيتم من الموقع (رفع الصور محتاج Cloudinary).',
-                  style: T(12.5, c: kMute, w: FontWeight.w500, h: 1.6)),
+              child: Wrap(spacing: 8, runSpacing: 8, children: [
+                GhostButton('تغيير اللوجو',
+                    icon: Icons.upload_rounded,
+                    onTap: _busy ? null : () => _upload('lg', 600, 'اللوجو')),
+                if (((bc['lg'] as String?) ?? '').isNotEmpty)
+                  GhostButton('استرجاع الأصلي',
+                      icon: Icons.restore_rounded,
+                      onTap: () => _reset('lg', 'اللوجو')),
+              ]),
             ),
           ]),
-          const SizedBox(height: 12),
+          const SizedBox(height: 18),
+          Text('صورة الغلاف', style: T(15, w: FontWeight.w800)),
+          const SizedBox(height: 10),
           ClipRRect(
             borderRadius: BorderRadius.circular(16),
             child: SizedBox(
-              height: 140,
+              height: 150,
               width: double.infinity,
-              child: Image.asset('assets/covers/$id.webp',
-                  fit: BoxFit.cover,
-                  errorBuilder: (_, _, _) => Container(
-                        color: const Color(0xFFF3EFEC),
-                        alignment: Alignment.center,
-                        child: Text('لا توجد صورة غلاف', style: T(13, c: kMute)),
-                      )),
+              child: Stack(fit: StackFit.expand, children: [
+                AnimatedSwitcher(
+                  duration: const Duration(milliseconds: 350),
+                  child: KeyedSubtree(key: ValueKey('${bc['cv']}'), child: _cover(id, bc)),
+                ),
+                if (_busy)
+                  Container(
+                    color: Colors.black38,
+                    alignment: Alignment.center,
+                    child: const CircularProgressIndicator(color: Colors.white),
+                  ),
+              ]),
             ),
           ),
+          const SizedBox(height: 10),
+          Wrap(spacing: 8, runSpacing: 8, children: [
+            GhostButton('رفع صورة الغلاف',
+                icon: Icons.upload_rounded,
+                onTap: _busy ? null : () => _upload('cv', 1400, 'الغلاف')),
+            if (((bc['cv'] as String?) ?? '').isNotEmpty)
+              GhostButton('حذف / استرجاع الأصلي',
+                  icon: Icons.delete_outline_rounded,
+                  color: kBad,
+                  onTap: () => _reset('cv', 'الغلاف')),
+          ]),
         ]),
       ),
       const SizedBox(height: 12),
@@ -615,7 +651,77 @@ class _BranchSettingsState extends State<_BranchSettings> {
           }),
         ]),
       ),
+      Builder(builder: (context) {
+        final del = deletedKeys(widget.cfg.cfg, id);
+        return AnimatedSize(
+          duration: const Duration(milliseconds: 300),
+          curve: Curves.easeOutCubic,
+          alignment: Alignment.topCenter,
+          child: del.isEmpty
+              ? const SizedBox(width: double.infinity)
+              : Padding(
+                  padding: const EdgeInsets.only(top: 12),
+                  child: AppCard(
+                    child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          Text('أصناف محذوفة', style: T(17, w: FontWeight.w800)),
+                          const SizedBox(height: 12),
+                          GhostButton('استرجاع ${del.length} صنف محذوف',
+                              icon: Icons.restore_rounded, onTap: () async {
+                            final ok = await confirmDlg(context, 'استرجاع المحذوف',
+                                'هيرجّع ${del.length} صنف اتحذفوا من الفرع ده.',
+                                ok: 'استرجاع');
+                            if (!ok) return;
+                            widget.run(restoreDeleted(del), ok: 'تم استرجاع ${del.length} صنف ✓');
+                          }),
+                        ]),
+                  ),
+                ),
+        );
+      }),
     ]);
+  }
+
+  bool _busy = false;
+
+  Widget _cover(String id, Map<String, dynamic> bc) {
+    final cv = bc['cv'];
+    final fallback = Image.asset('assets/covers/$id.webp',
+        fit: BoxFit.cover,
+        errorBuilder: (_, _, _) => Container(
+              color: const Color(0xFFF3EFEC),
+              alignment: Alignment.center,
+              child: Text('لا توجد صورة غلاف', style: T(13, c: kMute)),
+            ));
+    if (cv is String && cv.startsWith('http')) {
+      return Image.network(cv, fit: BoxFit.cover, errorBuilder: (_, _, _) => fallback);
+    }
+    return fallback;
+  }
+
+  Future<void> _upload(String field, int w, String label) async {
+    final f = await pickImage();
+    if (f == null) return;
+    setState(() => _busy = true);
+    try {
+      final url = await uploadImage(f, w: w);
+      await patchBranch(widget.branch.id, {field: url});
+      if (mounted) toast(context, 'تم تحديث $label ✓');
+    } catch (e) {
+      if (mounted) {
+        toast(context, e.toString().replaceFirst('Exception: ', ''));
+      }
+    }
+    if (mounted) setState(() => _busy = false);
+  }
+
+  Future<void> _reset(String field, String label) async {
+    final ok = await confirmDlg(context, 'استرجاع الأصلي',
+        'هيرجع $label للصورة الأصلية.',
+        ok: 'استرجاع');
+    if (!ok) return;
+    widget.run(patchBranch(widget.branch.id, {field: ''}), ok: 'اتسترجع الأصلي ✓');
   }
 
   Widget _f(String label, TextEditingController c, String? hint,

@@ -3,13 +3,17 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:material_ui/material_ui.dart';
 
 import '../data.dart';
+import '../site.dart';
 import '../theme.dart';
 import '../ui.dart';
 import '../update.dart';
 import 'accounts.dart';
+import 'airports.dart';
+import 'backup.dart';
 import 'bot.dart';
 import 'branch.dart';
 import 'guardlog.dart';
+import 'home_admin.dart';
 import 'overview.dart';
 import 'ratings.dart';
 
@@ -56,6 +60,10 @@ class _ShellState extends State<Shell> {
         return 3;
       case 'log':
         return 4;
+      case 'hm':
+        return 5;
+      case 'gf':
+        return 6;
     }
     if (v.startsWith('br:')) {
       final i = mine.indexWhere((b) => 'br:${b.id}' == v);
@@ -88,6 +96,10 @@ class _ShellState extends State<Shell> {
         return 'التقييمات';
       case 'log':
         return 'سجل الحماية';
+      case 'hm':
+        return 'الصفحة الرئيسية';
+      case 'gf':
+        return 'المطارات والدعوات';
       case 'bot':
         return 'بوت تيليجرام';
       default:
@@ -116,6 +128,14 @@ class _ShellState extends State<Shell> {
         break;
       case 'bot':
         if (me.isOwner) return BotPage(key: const ValueKey('bot'), me: me, cfg: cfg);
+        break;
+      case 'hm':
+        if (me.isOwner) return HomeAdminPage(key: const ValueKey('hm'), cfg: cfg);
+        break;
+      case 'gf':
+        if (me.isOwner) {
+          return AirportsPage(key: const ValueKey('gf'), me: me, cfg: cfg);
+        }
         break;
     }
     return OverviewPage(
@@ -361,6 +381,10 @@ class _ShellState extends State<Shell> {
                         logo: b.id, count: cfg.items(b).length),
                   _sec('أخرى'),
                   _nav('ov', 'نظرة عامة', Icons.bar_chart_rounded),
+                  if (me.isOwner) _nav('hm', 'الصفحة الرئيسية', Icons.home_outlined),
+                  if (me.isOwner)
+                    _nav('gf', 'المطارات والدعوات', Icons.flight_land_rounded,
+                        chip: cfg.gfOn ? 'شغّال' : 'متوقف', chipOk: cfg.gfOn),
                   if (me.isOwner) _nav('rt', 'التقييمات', Icons.star_outline_rounded),
                   if (me.isOwner)
                     _nav('bot', 'إيقاف البوت', Icons.shield_outlined,
@@ -379,6 +403,15 @@ class _ShellState extends State<Shell> {
                     style: T(11.5, c: Colors.white54, w: FontWeight.w500),
                     maxLines: 1,
                     overflow: TextOverflow.ellipsis),
+                const SizedBox(height: 8),
+                _sideBtn('عرض الموقع', Icons.home_outlined, () => openUrl(kSite)),
+                if (me.isOwner) ...[
+                  const SizedBox(height: 8),
+                  _sideBtn('نسخة احتياطية', Icons.storage_rounded, () {
+                    Navigator.of(context).pop();
+                    showBackupSheet(context, cfg);
+                  }),
+                ],
                 const SizedBox(height: 8),
                 const VersionRow(),
                 const SizedBox(height: 8),
@@ -411,6 +444,24 @@ class _ShellState extends State<Shell> {
       ),
     );
   }
+
+  Widget _sideBtn(String label, IconData icon, VoidCallback onTap) => Pressable(
+        onTap: onTap,
+        child: Container(
+          height: 48,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+            color: Colors.white.withValues(alpha: .06),
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(color: Colors.white12),
+          ),
+          child: Row(children: [
+            Icon(icon, color: Colors.white70, size: 20),
+            const SizedBox(width: 10),
+            Text(label, style: T(14, c: Colors.white, w: FontWeight.w700)),
+          ]),
+        ),
+      );
 
   Widget _sec(String t) => Padding(
         padding: const EdgeInsets.fromLTRB(8, 14, 8, 6),
