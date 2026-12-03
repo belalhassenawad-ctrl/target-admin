@@ -87,3 +87,10 @@ s = re.sub(r'android:label="[^"]*"', f'android:label="{label}"', s, count=1)
 m.write_text(s, encoding="utf-8")
 print("android configured:", app_id)
 PY
+
+# إعادة محاولة أقوى لتحميل المكتبات (يقلّل فشل البناء بسبب 429 / انقطاع الشبكة)
+GP="android/gradle.properties"
+touch "$GP"
+grep -q "internal.repository.max.tentatives" "$GP" || {
+  printf '\n# network resilience\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\nsystemProp.org.gradle.internal.http.connectionTimeout=60000\nsystemProp.org.gradle.internal.http.socketTimeout=60000\n' >> "$GP"
+}

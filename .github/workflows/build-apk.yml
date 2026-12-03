@@ -33,6 +33,16 @@ jobs:
           channel: stable
           cache: true
 
+      - name: Cache Gradle (بيقلّل التحميل من Maven ويتفادى خطأ 429)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.gradle/caches
+            ~/.gradle/wrapper
+          key: gradle-${{ runner.os }}-${{ hashFiles('pubspec.yaml', 'tool/setup_android.sh') }}
+          restore-keys: |
+            gradle-${{ runner.os }}-
+
       - name: Configure Android project
         run: bash tool/setup_android.sh
 
@@ -49,7 +59,7 @@ jobs:
       - name: Launcher icons
         run: dart run flutter_launcher_icons
 
-      - name: Disable Android lint (crashes inside firebase_core)
+      - name: Gradle init script (disable lint + Maven Central mirror)
         run: |
           mkdir -p ~/.gradle/init.d
           cat > ~/.gradle/init.d/disable-lint.gradle <<'GRADLE'
@@ -61,16 +71,39 @@ jobs:
             }
           }
           GRADLE
+          # مرآة Google لـ Maven Central: لو سيرفر Maven رجّع 429 (Too Many Requests) Gradle يلاقي الملفات هنا
+          cat > ~/.gradle/init.d/maven-mirror.gradle <<'GRADLE'
+          def mirror = "https://maven-central.storage-download.googleapis.com/maven2/"
+          beforeSettings { settings ->
+            settings.pluginManagement {
+              repositories {
+                maven { url mirror }
+                gradlePluginPortal()
+              }
+            }
+          }
+          allprojects {
+            buildscript {
+              repositories {
+                maven { url mirror }
+              }
+            }
+            repositories {
+              maven { url mirror }
+            }
+          }
+          GRADLE
 
       - name: Build release APK
         run: |
-          for i in 1 2 3; do
+          for i in 1 2 3 4; do
             flutter build apk --release \
               --build-name=1.0.${{ github.run_number }} \
               --build-number=${{ github.run_number }} \
               --dart-define=REPO=${{ github.repository }} && exit 0
-            echo "::warning::المحاولة $i فشلت — هنعيد بعد دقيقة (غالبًا ضغط على سيرفر Maven)"
-            sleep 60
+            WAIT=$((i * 90))
+            echo "::warning::المحاولة $i فشلت — هنعيد بعد $WAIT ثانية (غالبًا ضغط/429 على سيرفر Maven)"
+            sleep $WAIT
           done
           exit 1
 
