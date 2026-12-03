@@ -92,5 +92,5 @@ PY
 GP="android/gradle.properties"
 touch "$GP"
 grep -q "internal.repository.max.tentatives" "$GP" || {
-  printf '\n# network resilience\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\nsystemProp.org.gradle.internal.http.connectionTimeout=60000\nsystemProp.org.gradle.internal.http.socketTimeout=60000\n' >> "$GP"
+  printf '\n# network resilience\nsystemProp.org.gradle.internal.repository.max.tentatives=6\nsystemProp.org.gradle.internal.repository.initial.backoff=2000\n' >> "$GP"
 }
